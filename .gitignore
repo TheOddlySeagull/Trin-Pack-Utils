@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.item_png_move_manifest.json
+.item_model_manifest.json

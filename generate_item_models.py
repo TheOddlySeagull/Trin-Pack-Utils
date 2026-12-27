@@ -1,277 +1,200 @@
+"""Prepare item models and PNGs for Minecraft 1.20.1, with exact restoration."""
 import argparse
+import hashlib
 import json
-import shutil
 from pathlib import Path
 
+ASSETS = Path("mccore/src/main/resources/assets")
+MOVE_MANIFEST = ".item_png_move_manifest.json"
+MODEL_MANIFEST = ".item_model_manifest.json"
 
-def get_move_manifest_path(base_path: Path) -> Path:
-    return base_path / ".item_png_move_manifest.json"
+
+def assets_path(base_path):
+    root = Path(base_path).resolve() / ASSETS
+    if not root.is_dir():
+        raise FileNotFoundError(f"Assets directory not found: {root}")
+    return root
 
 
-def collect_item_pngs(assets_dir: Path) -> list[Path]:
-    png_files: list[Path] = []
-    for pack_dir in assets_dir.iterdir():
-        if not pack_dir.is_dir():
+def read_manifest(path):
+    entries = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(entries, list):
+        raise ValueError(f"Invalid manifest: {path}")
+    return entries
+
+
+def write_manifest(path, entries):
+    if path.exists():
+        raise FileExistsError(f"Pending operation: {path}. Restore or clean it first.")
+    with path.open("x", encoding="utf-8") as file:
+        json.dump(entries, file, indent=2)
+
+
+def resolve_entry(root, relative):
+    if not isinstance(relative, str):
+        raise ValueError("Invalid manifest entry")
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"Path outside assets: {relative}")
+    return path
+
+
+def collect_pngs(path):
+    return sorted(p for p in path.rglob("*") if p.is_file() and p.suffix.lower() == ".png")
+
+
+def item_textures(root):
+    """Yield source, modern destination, and model texture ID for every item PNG."""
+    for pack in sorted(root.iterdir()):
+        if not pack.is_dir():
             continue
+        textures = pack / "textures"
+        modern = textures / "item"
+        for source in collect_pngs(textures / "items"):
+            relative = source.relative_to(textures / "items")
+            # Drop the old classification folder (vehicles, parts, decors, ...).
+            relative = Path(*relative.parts[1:]) if len(relative.parts) > 1 else relative
+            destination = (modern / relative).with_suffix(".png")
+            yield source, destination, pack.name
+        for source in collect_pngs(modern):
+            yield source, source, pack.name
 
-        textures_dir = pack_dir / "textures"
-        if not textures_dir.exists() or not textures_dir.is_dir():
+
+def move_plan(root):
+    moves = []
+    destinations = set()
+    for source, dest, _ in item_textures(root):
+        if source == dest:
             continue
-
-        for texture_subdir in ("items", "item"):
-            texture_root = textures_dir / texture_subdir
-            if not texture_root.exists() or not texture_root.is_dir():
-                continue
-
-            png_files.extend(path for path in texture_root.rglob("*.png") if path.is_file())
-            png_files.extend(path for path in texture_root.rglob("*.PNG") if path.is_file())
-
-    return sorted(set(png_files))
+        if dest.exists() or dest in destinations:
+            raise FileExistsError(f"Item texture collision: {source} -> {dest}")
+        destinations.add(dest)
+        moves.append((source, dest))
+    return moves
 
 
-def build_model_json(pack_id: str, texture_name: str) -> dict:
-    return {
-        "parent": "mts:item/basic",
-        "textures": {
-            "layer0": f"{pack_id}:item/{texture_name}",
-        },
-    }
+def build_model_json(pack_id, texture_name):
+    return {"parent": "mts:item/basic", "textures": {"layer0": f"{pack_id}:item/{texture_name}"}}
 
 
-def collect_pngs(directory: Path) -> list[Path]:
-    if not directory.exists() or not directory.is_dir():
-        return []
-    return sorted(
-        set(
-            [path for path in directory.rglob("*.png") if path.is_file()]
-            + [path for path in directory.rglob("*.PNG") if path.is_file()]
-        )
-    )
+def model_plan(root):
+    output = root / "mts/models/item"
+    planned = {}
+    count = 0
+    for source, destination, pack_id in item_textures(root):
+        count += 1
+        relative = destination.relative_to(root / pack_id / "textures/item").with_suffix("").as_posix()
+        model_path = output / f"{pack_id}.{source.stem}.json"
+        data = build_model_json(pack_id, relative)
+        if model_path in planned:
+            raise FileExistsError(f"Duplicate item model ID: {model_path.name}")
+        planned[model_path] = data
+    return count, planned
 
 
-def collect_item_source_roots(textures_dir: Path) -> list[Path]:
-    items_dir = textures_dir / "items"
-    if not items_dir.exists() or not items_dir.is_dir():
-        return []
-
-    return sorted(path for path in items_dir.iterdir() if path.is_dir())
-
-
-def get_revert_destination_root(pack_dir: Path, textures_dir: Path) -> Path:
-    items_dir = textures_dir / "items"
-    parts_dir = items_dir / "parts"
-    vehicles_dir = items_dir / "vehicles"
-
-    parts_exists = parts_dir.exists() and parts_dir.is_dir()
-    vehicles_exists = vehicles_dir.exists() and vehicles_dir.is_dir()
-
-    if parts_exists and not vehicles_exists:
-        return parts_dir
-    if vehicles_exists and not parts_exists:
-        return vehicles_dir
-    if pack_dir.name.endswith("_parts"):
-        return parts_dir
-
-    return vehicles_dir
-
-
-def generate_models(base_path: Path) -> tuple[int, int]:
-    assets_dir = base_path / "mccore" / "src" / "main" / "resources" / "assets"
-    output_dir = assets_dir / "mts" / "models" / "item"
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    if not assets_dir.exists():
-        raise FileNotFoundError(f"Assets directory not found: {assets_dir}")
-
-    png_files = collect_item_pngs(assets_dir)
-
-    written_count = 0
-    for png_path in png_files:
-        try:
-            pack_id = png_path.relative_to(assets_dir).parts[0]
-        except (ValueError, IndexError):
-            continue
-
-        texture_name = png_path.stem
-        model_name = f"{pack_id}.{texture_name}.json"
-        model_path = output_dir / model_name
-
-        model_data = build_model_json(pack_id, texture_name)
-        model_path.write_text(json.dumps(model_data, separators=(",", ":")), encoding="utf-8")
-        written_count += 1
-
-    return len(png_files), written_count
-
-
-def move_item_pngs(base_path: Path, revert: bool) -> tuple[int, int, int]:
-    assets_dir = base_path / "mccore" / "src" / "main" / "resources" / "assets"
-    manifest_path = get_move_manifest_path(base_path)
-    if not assets_dir.exists():
-        raise FileNotFoundError(f"Assets directory not found: {assets_dir}")
-
-    scanned_count = 0
-    moved_count = 0
-    replaced_count = 0
-
-    if revert and manifest_path.exists() and manifest_path.is_file():
-        entries = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if not isinstance(entries, list):
-            raise ValueError(f"Invalid move manifest format: {manifest_path}")
-
-        scanned_count = len(entries)
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-
-            source_rel = entry.get("source")
-            destination_rel = entry.get("destination")
-            if not isinstance(source_rel, str) or not isinstance(destination_rel, str):
-                continue
-
-            source_file = assets_dir / destination_rel
-            destination_file = assets_dir / source_rel
-
-            if not source_file.exists() or not source_file.is_file():
-                continue
-
-            destination_file.parent.mkdir(parents=True, exist_ok=True)
-
-            if destination_file.exists():
-                destination_file.unlink()
-                replaced_count += 1
-
-            shutil.move(str(source_file), str(destination_file))
-            moved_count += 1
-
-        manifest_path.unlink(missing_ok=True)
-        return scanned_count, moved_count, replaced_count
-
-    recorded_moves: list[dict[str, str]] = []
-
-    for pack_dir in assets_dir.iterdir():
-        if not pack_dir.is_dir():
-            continue
-
-        textures_dir = pack_dir / "textures"
-        if not textures_dir.exists() or not textures_dir.is_dir():
-            continue
-
-        if revert:
-            source_root = textures_dir / "item"
-            destination_root = get_revert_destination_root(pack_dir, textures_dir)
-
-            source_files = collect_pngs(source_root)
-            scanned_count += len(source_files)
-
-            for source_file in source_files:
-                relative_path = source_file.relative_to(source_root)
-                destination_file = destination_root / relative_path
-                destination_file.parent.mkdir(parents=True, exist_ok=True)
-
-                if destination_file.exists():
-                    destination_file.unlink()
-                    replaced_count += 1
-
-                shutil.move(str(source_file), str(destination_file))
-                moved_count += 1
+def generate_models(base_path):
+    base_path = Path(base_path).resolve()
+    root = assets_path(base_path)
+    count, planned = model_plan(root)
+    new = {}
+    for path, data in planned.items():
+        if path.exists():
+            if json.loads(path.read_text(encoding="utf-8")) != data:
+                raise FileExistsError(f"Existing different item model: {path}")
         else:
-            destination_root = textures_dir / "item"
-            source_roots = collect_item_source_roots(textures_dir)
-
-            for source_root in source_roots:
-                source_files = collect_pngs(source_root)
-                scanned_count += len(source_files)
-
-                for source_file in source_files:
-                    relative_path = source_file.relative_to(source_root)
-                    destination_file = destination_root / relative_path
-                    destination_file.parent.mkdir(parents=True, exist_ok=True)
-
-                    if destination_file.exists():
-                        destination_file.unlink()
-                        replaced_count += 1
-
-                    recorded_moves.append(
-                        {
-                            "source": str(source_file.relative_to(assets_dir).as_posix()),
-                            "destination": str(destination_file.relative_to(assets_dir).as_posix()),
-                        }
-                    )
-                    shutil.move(str(source_file), str(destination_file))
-                    moved_count += 1
-
-    if not revert:
-        manifest_path.write_text(
-            json.dumps(recorded_moves, separators=(",", ":")),
-            encoding="utf-8",
-        )
-
-    return scanned_count, moved_count, replaced_count
+            new[path] = json.dumps(data, separators=(",", ":")).encode("utf-8")
+    manifest = base_path / MODEL_MANIFEST
+    write_manifest(manifest, [{"path": p.relative_to(root).as_posix(), "sha256": hashlib.sha256(data).hexdigest()} for p, data in new.items()])
+    try:
+        for path, data in new.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as file:
+                file.write(data)
+    except BaseException:
+        cleanup_models(base_path)
+        raise
+    return count, len(new)
 
 
-def cleanup_models(base_path: Path) -> int:
-    """Remove generated item model JSON files."""
-    output_dir = base_path / "mccore" / "src" / "main" / "resources" / "assets" / "mts" / "models" / "item"
-
-    if not output_dir.exists():
+def cleanup_models(base_path):
+    base_path = Path(base_path).resolve()
+    root = assets_path(base_path)
+    manifest = base_path / MODEL_MANIFEST
+    if not manifest.exists():
         return 0
+    entries = read_manifest(manifest)
+    paths = []
+    for entry in entries:
+        path = resolve_entry(root, entry["path"])
+        if path.parent != root / "mts/models/item" or path.suffix != ".json":
+            raise ValueError(f"Invalid generated model path: {path}")
+        if path.exists():
+            if hashlib.sha256(path.read_bytes()).hexdigest() != entry["sha256"]:
+                raise ValueError(f"Generated model was edited; refusing to remove it: {path}")
+            paths.append(path)
+    for path in paths:
+        path.unlink()
+    manifest.unlink()
+    return len(paths)
 
-    deleted_count = 0
-    for model_file in output_dir.glob("*.json"):
-        if model_file.is_file():
-            model_file.unlink()
-            deleted_count += 1
 
-    return deleted_count
+def move_item_pngs(base_path, revert=False):
+    base_path = Path(base_path).resolve()
+    root = assets_path(base_path)
+    manifest = base_path / MOVE_MANIFEST
+    if revert:
+        if not manifest.exists():
+            raise FileNotFoundError(f"No move manifest to restore: {manifest}")
+        entries = read_manifest(manifest)
+        moves = []
+        for entry in entries:
+            source = resolve_entry(root, entry["source"])
+            dest = resolve_entry(root, entry["destination"])
+            source_parts, dest_parts = source.relative_to(root).parts, dest.relative_to(root).parts
+            if (len(source_parts) < 4 or len(dest_parts) < 4 or source_parts[1:3] != ("textures", "items") or dest_parts[1:3] != ("textures", "item") or source_parts[0] != dest_parts[0]):
+                raise ValueError(f"Invalid item move: {source} -> {dest}")
+            if dest.exists() and not source.exists():
+                moves.append((dest, source))
+            elif source.exists() and not dest.exists():
+                continue  # Not moved yet, or already restored after an interruption.
+            else:
+                raise ValueError(f"Cannot safely restore item texture: {source} / {dest}")
+        for dest, source in moves:
+            source.parent.mkdir(parents=True, exist_ok=True)
+            dest.rename(source)
+        manifest.unlink()
+        return len(entries), len(moves), 0
+    moves = move_plan(root)
+    write_manifest(manifest, [{"source": s.relative_to(root).as_posix(), "destination": d.relative_to(root).as_posix()} for s, d in moves])
+    try:
+        for source, dest in moves:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            source.rename(dest)
+    except BaseException:
+        move_item_pngs(base_path, True)
+        raise
+    return len(moves), len(moves), 0
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        description=(
-            "Generate item model JSON files or move item PNGs between "
-            "textures/items/* and textures/item."
-        )
-    )
-    parser.add_argument(
-        "--base-path",
-        type=Path,
-        default=Path(__file__).resolve().parent,
-        help="Project root path. Defaults to this script's directory.",
-    )
-    parser.add_argument(
-        "--mode",
-        choices=("generate-json", "move-png", "cleanup"),
-        default="generate-json",
-        help="Operation mode: generate JSON files, move PNG files, or cleanup generated JSON files.",
-    )
-    parser.add_argument(
-        "--revert",
-        action="store_true",
-        help="With --mode move-png, restore the original texture locations from the move manifest.",
-    )
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base-path", type=Path, default=Path.cwd(), help="Pack repository root (default: current directory)")
+    parser.add_argument("--mode", choices=("generate-json", "move-png", "cleanup"), default="generate-json")
+    parser.add_argument("--revert", action="store_true")
     args = parser.parse_args()
-
-    if args.mode == "generate-json":
-        if args.revert:
-            parser.error("--revert can only be used with --mode move-png")
-
-        scanned, written = generate_models(args.base_path.resolve())
-        print(f"Scanned {scanned} PNG texture(s), wrote {written} model JSON file(s).")
-        return
-
-    if args.mode == "cleanup":
-        if args.revert:
-            parser.error("--revert can only be used with --mode move-png")
-
-        deleted = cleanup_models(args.base_path.resolve())
-        print(f"Deleted {deleted} model JSON file(s).")
-        return
-
-    scanned, moved, replaced = move_item_pngs(args.base_path.resolve(), args.revert)
-    print(
-        f"Scanned {scanned} PNG texture(s), moved {moved} file(s), "
-        f"replaced {replaced} existing destination file(s)."
-    )
+    if args.revert and args.mode != "move-png":
+        parser.error("--revert requires --mode move-png")
+    try:
+        if args.mode == "generate-json":
+            count, created = generate_models(args.base_path)
+            print(f"Scanned {count} PNGs; created {created} models.")
+        elif args.mode == "cleanup":
+            print(f"Removed {cleanup_models(args.base_path)} generated models.")
+        else:
+            count, moved, _ = move_item_pngs(args.base_path, args.revert)
+            print(f"Scanned {count} PNGs; moved {moved}.")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        parser.exit(1, f"Error: {error}\n")
 
 
 if __name__ == "__main__":
