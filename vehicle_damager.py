@@ -49,7 +49,7 @@ def add_damaged_animation(path, rng=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--folder_path", "--folder-path", dest="path", type=Path, required=True)
+    parser.add_argument("path", type=Path, help="JSON file or directory")
     parser.add_argument("--seed", type=int, help="Optional seed for reproducible random rotations")
     args = parser.parse_args()
     if args.path.is_file() and args.path.suffix.lower() == ".json":

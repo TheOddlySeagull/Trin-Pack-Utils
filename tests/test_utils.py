@@ -1,4 +1,3 @@
-import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -47,13 +46,13 @@ class PackFixture(unittest.TestCase):
         path = self.assets / "recipe.json"
         original = b'{"materials":["minecraft:dye:0:1","minecraft:dye:15:3"]}\r\n'
         path.write_bytes(original)
-        script = ROOT / "1-12-2_1-16-5_ID_transformer.py"
-        subprocess.run([sys.executable, str(script)], cwd=self.root, check=True)
+        script = ROOT / "convert_item_ids.py"
+        subprocess.run([sys.executable, str(script), "--target", "1.16.5"], cwd=self.root, check=True)
         self.assertIn(b"minecraft:black_dye:0:1", path.read_bytes())
         self.assertIn(b"minecraft:white_dye:0:3", path.read_bytes())
-        subprocess.run([sys.executable, str(script), "--reverse"], cwd=self.root, check=True)
+        subprocess.run([sys.executable, str(script), "--target", "1.12.2"], cwd=self.root, check=True)
         self.assertEqual(path.read_bytes(), original)
-        failed = subprocess.run([sys.executable, str(script), "missing"], cwd=self.root, capture_output=True)
+        failed = subprocess.run([sys.executable, str(script), "--target", "1.16.5", "--base-path", "missing"], cwd=self.root, capture_output=True)
         self.assertNotEqual(failed.returncode, 0)
 
     def test_models_all_categories_and_exact_restore(self):
@@ -115,7 +114,8 @@ class PackFixture(unittest.TestCase):
         self.png("iv_test/textures/item/keep.png")
         self.jsonfile("mts/models/item/keep.json", {})
         before = self.snapshot()
-        self.assertEqual(models.cleanup_models(self.root), 0)
+        with self.assertRaises(FileNotFoundError):
+            models.cleanup_models(self.root)
         with self.assertRaises(FileNotFoundError):
             models.move_item_pngs(self.root, True)
         self.assertEqual(self.snapshot(), before)
@@ -170,6 +170,38 @@ class PackFixture(unittest.TestCase):
         self.assertFalse(vehicle_damager.add_damaged_animation(path))
         self.assertEqual(path.read_bytes(), before)
 
+    def test_explicit_config(self):
+        for code, _ in compiler.VERSIONS.values():
+            (self.root / f"mcinterfaceforge{code}").mkdir()
+        with self.assertRaises(FileNotFoundError):
+            compiler.read_config(self.root)
+        settings = json.loads((ROOT / "pack-utils.example.json").read_text())
+        settings["minecraftVersions"] = ["1.12.2"]
+        config = self.root / "pack-utils.json"
+        config.write_text(json.dumps(settings))
+        self.assertEqual(compiler.read_config(self.root), settings)
+        self.assertEqual(compiler.select_versions(self.root, settings), ["1.12.2"])
+        with self.assertRaises(ValueError):
+            compiler.select_versions(self.root, settings, ["1.16.5"])
+        del settings["utilities"]["convertItemIds"]
+        config.write_text(json.dumps(settings))
+        with self.assertRaises(ValueError):
+            compiler.read_config(self.root)
+
+    def test_obsolete_cli_not_accepted(self):
+        for script, args in (
+            ("convert_item_ids.py", []),
+            ("convert_item_ids.py", ["--reverse"]),
+            ("compile.py", ["--skip-1165"]),
+            ("generate_item_models.py", ["--mode", "generate-json"]),
+            ("vehicle_damager.py", ["--folder_path", str(self.assets)]),
+            ("generate_specular_maps.py", ["--base-path", str(self.assets)]),
+        ):
+            with self.subTest(script=script, args=args):
+                result = subprocess.run([sys.executable, str(ROOT / script), *args],
+                                        cwd=self.root, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+        
     def test_build_success_and_failure_restore(self):
         for code, _ in compiler.VERSIONS.values():
             (self.root / f"mcinterfaceforge{code}").mkdir()
@@ -189,9 +221,10 @@ class PackFixture(unittest.TestCase):
             if version == "1.20.1":
                 self.assertTrue((self.textures / "item/roll.png").exists())
                 self.assertTrue((self.assets / "mts/models/item/iv_test.roll.json").exists())
-        versions = compiler.select_versions(self.root, {})
+        settings = json.loads((ROOT / "pack-utils.example.json").read_text())
+        versions = compiler.select_versions(self.root, settings)
         with patch.object(compiler, "gradle_exec", side_effect=fake_gradle):
-            compiler.build(self.root, versions, {})
+            compiler.build(self.root, versions, settings)
         self.assertEqual(calls, list(compiler.VERSIONS))
         self.assertEqual(self.snapshot(), before)
         def fail(root, version, *args):
@@ -200,7 +233,7 @@ class PackFixture(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, "gradle")
         with patch.object(compiler, "gradle_exec", side_effect=fail):
             with self.assertRaises(subprocess.CalledProcessError):
-                compiler.build(self.root, versions, {})
+                compiler.build(self.root, versions, settings)
         self.assertEqual(self.snapshot(), before)
         self.assertFalse((self.root / models.MOVE_MANIFEST).exists())
         self.assertFalse((self.root / models.MODEL_MANIFEST).exists())

@@ -1,7 +1,6 @@
 """Generate specular maps under a pack's assets directory."""
 import argparse
 import fnmatch
-import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from PIL import Image
@@ -84,17 +83,16 @@ def process_image(path, tolerance, override):
     with Image.open(path) as source:
         image = source.convert("RGBA")
         cache = {}
-        pixels = []
-        data = image.get_flattened_data() if hasattr(image, "get_flattened_data") else image.getdata()
-        for r, g, b, a in data:
-            if not a:
-                pixels.append((r, g, b, a))
-                continue
-            rgb = (r, g, b)
-            if rgb not in cache:
-                cache[rgb] = map_pixel_color(rgb, tolerance)
-            pixels.append((*cache[rgb], a))
-        image.putdata(pixels)
+        pixels = image.load()
+        for y in range(image.height):
+            for x in range(image.width):
+                r, g, b, a = pixels[x, y]
+                if not a:
+                    continue
+                rgb = (r, g, b)
+                if rgb not in cache:
+                    cache[rgb] = map_pixel_color(rgb, tolerance)
+                pixels[x, y] = (*cache[rgb], a)
         image.save(output)
     return True
 
@@ -127,18 +125,14 @@ def generate(root, tolerance=0, override=False, multithreading=False, exclusions
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-path", type=Path, default=Path(os.environ.get("BASE_PATH", ".")), help="Pack root or assets directory")
+    parser.add_argument("--base-path", type=Path, default=Path.cwd(), help="Pack repository root")
     parser.add_argument("--noise-tolerance", type=int, default=0)
     parser.add_argument("--override-existing", action="store_true")
     parser.add_argument("--use-multithreading", action="store_true")
     parser.add_argument("--exclude", action="append", default=[], help="Exclude a filename or assets-relative glob (repeatable)")
     parser.add_argument("--cleanup-orphans", action="store_true", help="Remove orphaned specular maps in the selected assets tree")
     args = parser.parse_args()
-    root = args.base_path
-    if (root / ASSETS).is_dir():
-        root /= ASSETS
-    elif root.name != "assets" and not (root.is_dir() and any((p / "textures").is_dir() for p in root.iterdir() if p.is_dir())):
-        parser.error("--base-path must point to a pack root or assets directory")
+    root = args.base_path / ASSETS
     try:
         count, removed = generate(root, args.noise_tolerance, args.override_existing, args.use_multithreading, args.exclude, args.cleanup_orphans)
     except (OSError, ValueError) as error:

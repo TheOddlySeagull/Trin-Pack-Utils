@@ -120,8 +120,6 @@ def cleanup_models(base_path):
     base_path = Path(base_path).resolve()
     root = assets_path(base_path)
     manifest = base_path / MODEL_MANIFEST
-    if not manifest.exists():
-        return 0
     entries = read_manifest(manifest)
     paths = []
     for entry in entries:
@@ -179,19 +177,16 @@ def move_item_pngs(base_path, revert=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-path", type=Path, default=Path.cwd(), help="Pack repository root (default: current directory)")
-    parser.add_argument("--mode", choices=("generate-json", "move-png", "cleanup"), default="generate-json")
-    parser.add_argument("--revert", action="store_true")
+    parser.add_argument("action", choices=("generate", "move", "restore", "cleanup"))
     args = parser.parse_args()
-    if args.revert and args.mode != "move-png":
-        parser.error("--revert requires --mode move-png")
     try:
-        if args.mode == "generate-json":
+        if args.action == "generate":
             count, created = generate_models(args.base_path)
             print(f"Scanned {count} PNGs; created {created} models.")
-        elif args.mode == "cleanup":
+        elif args.action == "cleanup":
             print(f"Removed {cleanup_models(args.base_path)} generated models.")
         else:
-            count, moved, _ = move_item_pngs(args.base_path, args.revert)
+            count, moved, _ = move_item_pngs(args.base_path, args.action == "restore")
             print(f"Scanned {count} PNGs; moved {moved}.")
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.exit(1, f"Error: {error}\n")

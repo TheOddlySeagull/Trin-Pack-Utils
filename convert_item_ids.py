@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 UTILS = Path(__file__).resolve().parent
-DEFAULT_DICTIONARY = UTILS / "1-12-2_1-16-5_dictionnary.json"
+DEFAULT_DICTIONARY = UTILS / "minecraft_id_dictionary.json"
 DEFAULT_ASSETS = Path("mccore/src/main/resources/assets")
 
 
@@ -49,16 +49,15 @@ def process_directory(root, replacements, filetypes, reverse=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory_path", nargs="?", type=Path, default=DEFAULT_ASSETS)
-    parser.add_argument("json_file_path", nargs="?", type=Path, default=DEFAULT_DICTIONARY)
-    parser.add_argument("--reverse", action="store_true", help="Convert modern IDs to 1.12.2")
+    parser.add_argument("--base-path", type=Path, default=Path.cwd(), help="Pack repository root")
+    parser.add_argument("--target", choices=("1.12.2", "1.16.5", "1.20.1"), required=True)
     args = parser.parse_args()
     try:
-        replacements, filetypes = load_dictionary(args.json_file_path)
-        count = process_directory(args.directory_path, replacements, filetypes, args.reverse)
+        replacements, filetypes = load_dictionary(DEFAULT_DICTIONARY)
+        count = process_directory(args.base_path / DEFAULT_ASSETS, replacements, filetypes, reverse=args.target == "1.12.2")
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"Error: {error}\n")
-    print(f"{'Reverse' if args.reverse else 'Forward'} conversion: {count} files changed.")
+    print(f"Minecraft {args.target}: {count} files changed.")
 
 
 if __name__ == "__main__":
