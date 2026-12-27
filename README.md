@@ -15,7 +15,7 @@ For an existing checkout, run `git submodule update --init --recursive`. In CI, 
 
 ## Configuration and compilation
 
-Copy `utils/pack-utils.example.json` to `pack-utils.json` in the parent pack (keep the config in the parent repository). Set the supported versions and enable only the utilities needed for that pack. The configuration is required and every option must be explicit. For skin-only packs, use `1.12.2` and `1.16.5` only.
+Copy `utils/pack-utils.example.json` to `pack-utils.json` in the parent pack (keep the config in the parent repository). Set the build targets and enable only the utilities needed for that pack. The configuration is required and every option must be explicit. For skin-only packs, use `1.12.2` and `1.16.5` only.
 
 ```sh
 python utils/compile.py
@@ -28,7 +28,7 @@ python utils/compile.py --release-version 4.5.1
 
 | Configuration | Notes |
 | --- | --- |
-| `minecraftVersions` | Explicit list, e.g. `["1.12.2", "1.16.5"]`. |
+| `minecraftVersions` | Explicit list of build targets, e.g. `["1.12.2", "1.16.5"]`. |
 | `utilities.convertItemIds` | Required boolean. |
 | `utilities.generateItemModels` | Required boolean; only runs for Minecraft 1.20.1. |
 | `utilities.generateSpecularMaps` | Required boolean; enable for packs which generate these maps. |
@@ -36,6 +36,38 @@ python utils/compile.py --release-version 4.5.1
 | `specularMaps` | All five options shown in the example are required. |
 
 When migrating existing packs, copy their current choices into the config: the Parts Pack does not generate specular maps; the Gramados Expansion Pack excludes `trin_footpather_phase1_rustypatchwork.png`; the Civil Pack V2 uses tolerance `10` and multithreading. Keep every pack's supported Minecraft versions unchanged. Optional cleanup of orphaned specular maps is opt-in to avoid deleting hand-authored textures.
+
+## Release compatibility (full content packs)
+
+`release_compatibility.json` is the shared mapping from build targets to
+supported Minecraft versions, grouped by the corresponding mod loader.
+It mirrors the existing Parts Pack publication groups, including the 26.1 series.
+Only the three existing targets need compiling.
+
+| Build target | Forge | NeoForge |
+| --- | --- | --- |
+| 1.12.2 | 1.12.2 | — |
+| 1.16.5 | 1.16.5, 1.18.2, 1.19.2 | — |
+| 1.20.1 | 1.20.1 | 1.21.1, 26.1, 26.1.1, 26.1.2 |
+
+After building all the configured targets of a compatible full content pack,
+run from the parent repository:
+
+```sh
+python utils/release_metadata.py
+```
+
+This reads `pack-utils.json` and the actual JAR filenames in `out/`, then
+writes `out/release-compatibility.json` (machine-readable file, target and
+loader-to-version mappings) and `out/release-compatibility.md` (release
+notes table). There must be exactly one matching JAR per configured target
+and no unexpected JARs. It does not rebuild or modify the JARs, call publishing
+APIs or change their embedded metadata.
+
+Use only for full content packs whose compatibility has been verified against
+this mapping. Skin-only packs and website exports have different requirements;
+do not infer their compatibility from this table. Keep the loader-to-version
+association when publishing and do not add versions not supported by IV.
 
 ## Individual tools
 
