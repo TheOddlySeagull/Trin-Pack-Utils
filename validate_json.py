@@ -9,43 +9,47 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 from typing import List
 
 
-COMMENT_BLOCK_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-
-
 def strip_json_comments(text: str) -> str:
-    # Remove block comments first
-    text = COMMENT_BLOCK_RE.sub("", text)
-    # Remove line comments // outside of strings
-    out_lines: List[str] = []
-    for line in text.splitlines():
-        if "//" not in line:
-            out_lines.append(line)
-            continue
-        new_line_chars: List[str] = []
-        in_string = False
-        escape = False
-        i = 0
-        while i < len(line):
-            ch = line[i]
-            if ch == '"' and not escape:
-                in_string = not in_string
-            if not in_string and ch == '/' and i + 1 < len(line) and line[i + 1] == '/':
-                # start of line comment outside string
-                break
-            new_line_chars.append(ch)
-            if ch == '\\' and not escape:
-                escape = True
+    """Mask comments outside strings while preserving line/column diagnostics."""
+    result = list(text)
+    i = 0
+    in_string = False
+    while i < len(text):
+        char = text[i]
+        if in_string:
+            if char == "\\":
+                i += 2
+                continue
+            if char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif text.startswith("//", i) or text.startswith("/*", i):
+            start = i
+            if text[i + 1] == "/":
+                i += 2
+                while i < len(text) and text[i] not in "\r\n":
+                    i += 1
             else:
-                escape = False
-            i += 1
-        out_lines.append(''.join(new_line_chars))
-    return "\n".join(out_lines)
+                end = text.find("*/", i + 2)
+                if end < 0:
+                    raise ValueError("Unterminated block comment")
+                i = end + 2
+            for position in range(start, i):
+                if text[position] not in "\r\n":
+                    result[position] = " "
+            continue
+        i += 1
+    return "".join(result)
+
+
+def reject_constant(value):
+    raise ValueError(f"Non-JSON numeric constant: {value}")
 
 
 def validate_file(path: Path, allow_comments: bool) -> tuple[bool, str | None]:
@@ -54,10 +58,10 @@ def validate_file(path: Path, allow_comments: bool) -> tuple[bool, str | None]:
     except Exception as e:
         return False, f"read error: {e}"
     data = raw
-    if allow_comments:
-        data = strip_json_comments(raw)
     try:
-        json.loads(data)
+        if allow_comments:
+            data = strip_json_comments(raw)
+        json.loads(data, parse_constant=reject_constant)
         return True, None
     except json.JSONDecodeError as e:
         return False, f"JSON error at line {e.lineno}, column {e.colno}: {e.msg}"
