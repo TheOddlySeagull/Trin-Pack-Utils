@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from generate_wheel_effects import generate, wheel_particles, wheel_sounds, LOOSE_MATERIALS
+from generate_wheel_effects import generate, wheel_particles, wheel_sounds, landing_sounds, LOOSE_MATERIALS
 
 
 PROFILE = {
@@ -11,6 +11,10 @@ PROFILE = {
     "surfaceRollingSounds": {"dirt": "example:dirt", "sand": "example:sand"},
     "surfaceSkidSounds": {"dirt": "example:dirt_skid", "sand": "example:sand_skid"},
     "waterRollingSound": "example:water",
+    "landingSounds": {
+        "soft": ["example:soft"], "light": ["example:light1", "example:light2"],
+        "heavy": ["example:heavy"], "severe": ["example:severe"],
+    },
     "skidMarkTexture": "example:textures/skid.png",
     "rainMarkTexture": "example:textures/wet.png",
     "splashTextures": ["example:textures/splash.png"],
@@ -36,7 +40,7 @@ class WheelEffectsTests(unittest.TestCase):
         self.assertEqual(particles[9]["textureList"], PROFILE["splashTextures"])
 
     def test_sounds_are_mutually_exclusive_and_capped(self):
-        sounds = {s["name"]: s for s in wheel_sounds(PROFILE)}
+        sounds = {s["name"]: s for s in wheel_sounds(PROFILE, 0.5)}
         road = sounds["example:road"]
         self.assertIn({"animationType": "visibility", "variable": "ground_blockmaterial_dirt",
                        "clampMin": 0.0, "clampMax": 0.0}, road["activeAnimations"])
@@ -47,6 +51,24 @@ class WheelEffectsTests(unittest.TestCase):
             if sound.get("looping"):
                 self.assertLessEqual(sound["volumeAnimations"][0]["clampMax"], 0.24)
                 self.assertNotIn("parent_soundPass", [a["variable"] for a in sound["activeAnimations"]])
+
+    def test_landing_sounds_are_grounded_one_shots_with_covered_severities(self):
+        sounds = landing_sounds(PROFILE, 0.5)
+        self.assertEqual(len(sounds), 4)
+        self.assertEqual(sounds[1]["soundVariations"], PROFILE["landingSounds"]["light"])
+        for sound in sounds:
+            self.assertFalse(sound["looping"])
+            self.assertNotIn("forceSound", sound)
+            self.assertIn({"animationType": "visibility", "variable": "ground_onground",
+                           "clampMin": 1.0, "clampMax": 1.0}, sound["activeAnimations"])
+            self.assertLessEqual(sound["volumeAnimations"][0]["clampMax"], 0.40)
+        for velocity in (-0.1, -0.5, -1.5, -3.8, -4.5, -6.0, -7.5, -20.0):
+            self.assertTrue(any(sound["activeAnimations"][0]["clampMin"] <= velocity <=
+                                sound["activeAnimations"][0]["clampMax"] for sound in sounds))
+        self.assertLess(landing_sounds(PROFILE, 0.9)[2]["pitchAnimations"][0]["offset"],
+                        landing_sounds(PROFILE, 0.2)[2]["pitchAnimations"][0]["offset"])
+        self.assertLess(landing_sounds(PROFILE, 0.2)[2]["volumeAnimations"][0]["clampMax"],
+                        landing_sounds(PROFILE, 0.9)[2]["volumeAnimations"][0]["clampMax"])
 
     def test_only_effects_change_and_repeat_is_noop(self):
         with tempfile.TemporaryDirectory() as temp:

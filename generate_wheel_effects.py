@@ -32,7 +32,52 @@ def slipping():
     return {**visible("slip", 3.0, 65535.0), "absolute": True}
 
 
-def wheel_sounds(profile):
+def landing_sounds(profile, width):
+    # Layer soft and light impacts, and cover the full range of harder falls.
+    # Gains are capped per wheel; the severity changes the sample, not physics.
+    tiers = (
+        ("soft", -1.0, -0.1, 0.18, 0.12),
+        ("light", -4.5, -0.1, 0.10, 0.23),
+        ("heavy", -7.5, -4.5, 0.065, 0.32),
+        ("severe", -32767.0, -7.5, 0.06, 0.40),
+    )
+    gain_factor = max(0.65, min(1.0, 0.65 + width * 0.7))
+    pitch_center = max(0.85, min(1.1, 1.15 - width * 0.4))
+    sounds = []
+    for tier, minimum, maximum, gain, cap in tiers:
+        variants = profile["landingSounds"][tier]
+        sounds.append({
+            "name": variants[0],
+            "soundVariations": variants,
+            "looping": False,
+            "activeAnimations": [
+                visible("vertical_speed", minimum, maximum),
+                visible("ground_onground"),
+            ],
+            "volumeAnimations": [{
+                "animationType": "translation",
+                "variable": "vertical_speed",
+                "axis": [0.0, round(-gain * gain_factor, 4), 0.0],
+                "clampMin": 0.0,
+                "clampMax": round(cap * gain_factor, 3),
+            }],
+            "pitchAnimations": [{
+                "animationType": "translation",
+                "variable": "random",
+                "axis": [0.0, 0.2, 0.0],
+                "offset": round(pitch_center - 0.1, 3),
+            }],
+            "minDistance": 0,
+            "minDistanceVolume": 1.0,
+            "middleDistance": 8,
+            "middleDistanceVolume": 0.5,
+            "maxDistance": 18,
+            "maxDistanceVolume": 0.0,
+        })
+    return sounds
+
+
+def wheel_sounds(profile, width):
     moving = [
         visible("ground_onground"),
         visible("speed", 3.0, 65535.0),
@@ -100,7 +145,7 @@ def wheel_sounds(profile):
                skid=True, gain=0.20)
           for material, name in skidding.items()],
     ]
-    return sounds
+    return [*sounds, *landing_sounds(profile, width)]
 
 
 def wheel_particles(height, width, profile):
@@ -235,7 +280,7 @@ def generate(path, profile):
         raise ValueError(f"{path}: expected positive road wheel dimensions")
     effects = {
         "particles": wheel_particles(ground["height"], ground["width"], profile),
-        "sounds": wheel_sounds(profile),
+        "sounds": wheel_sounds(profile, ground["width"]),
     }
 
     # Replace only the existing rendering arrays, preserving other formatting.

@@ -121,11 +121,12 @@ Select files or directories and a pack asset profile explicitly. The generator
 owns the existing `rendering.particles` and `rendering.sounds` arrays on
 conventional `ground_wheel` parts; it skips bicycle wheels and other part types.
 It generates native puncture smoke, block-textured debris, skid smoke, surface
-rolling/skidding loops, distance-spaced marks and wet spray. Positions and
-particle sizes use the wheel dimensions. All other JSON data is preserved.
+rolling/skidding loops, four landing impact tiers, distance-spaced marks and wet
+spray. Particle sizes, landing volume and pitch use the wheel dimensions. All other JSON data is preserved.
 
 The profile supplies `roadRollingSound`, `surfaceRollingSounds` (material to
 sound map), `surfaceSkidSounds` (material to sound map), `waterRollingSound`,
+`landingSounds` (arrays of sound names for `soft`, `light`, `heavy`, `severe`),
 `skidMarkTexture`, `rainMarkTexture` and `splashTextures`. References must
 exist in the installed packs; the tool never copies or downloads assets.
 Generated definitions are committed with the pack and not generated automatically
