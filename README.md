@@ -111,6 +111,21 @@ python utils/validate_json.py mccore/src/main/resources/assets --no-comments
 
 By default, the validator handles line and block comments outside JSON strings, preserving diagnostic line/column positions. It returns non-zero on invalid JSON. It checks JSON syntax, not the complete IV schema or cross-pack references.
 
+### Wheel particles (manual maintenance only)
+
+```sh
+python utils/generate_wheel_effects.py "path/to/wheel.json" "path/to/wheels"
+```
+
+Select files or directories explicitly. The generator updates only conventional
+`ground_wheel` parts with an existing `rendering.particles` array; it skips
+bicycle wheels and other part types. It owns that array, including the native
+puncture smoke, block-textured debris on loose surfaces and skid smoke. Particle
+positions and scales use the wheel dimensions. Sound definitions and all other
+JSON data are preserved. The generated definitions are committed with the pack;
+this tool is not run automatically during compilation. Running it again with
+unchanged inputs leaves files unchanged.
+
 ### Damage animations (manual maintenance only)
 
 ```sh
