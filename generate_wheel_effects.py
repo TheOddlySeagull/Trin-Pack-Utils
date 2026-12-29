@@ -1,4 +1,4 @@
-"""Generate native IV particles for explicitly selected road wheel definitions."""
+"""Generate IV wheel sounds and particles from an explicit pack asset profile."""
 import argparse
 import json
 import re
@@ -16,7 +16,94 @@ def visible(variable, minimum=1.0, maximum=1.0):
     }
 
 
-def wheel_particles(height, width):
+def absent(variable):
+    return visible(variable, 0.0, 0.0)
+
+
+def material_condition(material):
+    return visible(f"ground_blockmaterial_{material}")
+
+
+def exclude_materials(materials):
+    return [absent(f"ground_blockmaterial_{material}") for material in materials]
+
+
+def slipping():
+    return {**visible("slip", 3.0, 65535.0), "absolute": True}
+
+
+def wheel_sounds(profile):
+    moving = [
+        visible("ground_onground"),
+        visible("speed", 3.0, 65535.0),
+        absent("ground_isflat"),
+        absent("blockmaterial_water"),
+    ]
+    rolling = profile["surfaceRollingSounds"]
+    skidding = profile["surfaceSkidSounds"]
+
+    def loop(name, conditions, skid=False, gain=0.20):
+        variable = "slip" if skid else "speed"
+        return {
+            "name": name,
+            "looping": True,
+            "activeAnimations": conditions,
+            "volumeAnimations": [{
+                "animationType": "translation",
+                "variable": variable,
+                "axis": [0.0, 0.015 if skid else 0.008, 0.0],
+                "absolute": True,
+                "clampMin": 0.0,
+                "clampMax": gain,
+            }],
+            "pitchAnimations": [{
+                "animationType": "translation",
+                "variable": variable,
+                "axis": [0.0, 0.004, 0.0],
+                "absolute": True,
+                "offset": 0.8,
+                "clampMin": 0.8,
+                "clampMax": 1.3,
+            }],
+            "minDistance": 0,
+            "minDistanceVolume": 1.0,
+            "middleDistance": 8,
+            "middleDistanceVolume": 0.25,
+            "maxDistance": 24,
+            "maxDistanceVolume": 0.0,
+        }
+
+    # One rolling loop per wheel, and one additional loop when it loses grip.
+    sounds = [
+        {
+            "name": "mts:wheel_blowout",
+            "activeAnimations": [visible("ground_isflat")],
+        },
+        {
+            "name": "mts:wheel_striking",
+            "activeAnimations": [visible("ground_contacted")],
+            "forceSound": True,
+        },
+        loop(profile["roadRollingSound"],
+             [*moving, *exclude_materials((*rolling, "water", "lava"))],
+             gain=0.14),
+        *[loop(name, [*moving, material_condition(material)])
+          for material, name in rolling.items()],
+        loop(profile["waterRollingSound"], [
+            visible("speed", 3.0, 65535.0),
+            visible("blockmaterial_water"),
+        ], gain=0.18),
+        loop("mts:wheel_skidding", [
+            *moving, slipping(), *exclude_materials((*skidding, "water", "lava")),
+        ], skid=True, gain=0.24),
+        *[loop(name, [*moving, slipping(), material_condition(material)],
+               skid=True, gain=0.20)
+          for material, name in skidding.items()],
+    ]
+    return sounds
+
+
+def wheel_particles(height, width, profile):
     # The wheel origin is at its hub. Spawn just above the contact patch.
     contact = [0.0, round(0.10 - height / 2, 4), 0.0]
     debris_scale = round(max(0.8, min(2.0, width * 3)), 2)
@@ -80,10 +167,64 @@ def wheel_particles(height, width):
               for material in (*LOOSE_MATERIALS, "water", "lava", "ice")],
         ],
     })
+    # Distance-spaced decals remain in the world rather than following wheels.
+    mark_pos = [0.0, round(0.018 - height / 2, 4), 0.0]
+    hard_ground = exclude_materials((*LOOSE_MATERIALS, "water", "lava", "ice", "leaves", "wool"))
+    dry_contact = [*moving, absent("blockmaterial_water"), *hard_ground]
+
+    def mark(texture, conditions, duration, opacity):
+        return {
+            "type": "generic",
+            "spawningOrientation": "world",
+            "renderingOrientation": "fixed",
+            "quantity": 1,
+            "distance": round(max(0.22, min(0.5, width)), 3),
+            "duration": duration,
+            "transparency": opacity,
+            "fadeOutTransparencyTime": min(30, duration),
+            "scale": round(width, 3),
+            "ignoreCollision": True,
+            "texture": texture,
+            "pos": mark_pos,
+            "rot": [-90.0, 0.0, 0.0],
+            "initialVelocity": [0.0, 0.0, 0.0],
+            "spreadRandomness": [0.0, 0.0, 0.0],
+            "movementVelocity": [0.0, 0.0, 0.0],
+            "activeAnimations": conditions,
+        }
+
+    def splash(conditions):
+        return {
+            "type": "generic",
+            "spawnEveryTick": True,
+            "spawningOrientation": "entity",
+            "renderingOrientation": "player",
+            "quantity": 1,
+            "duration": 12,
+            "scale": round(max(0.6, width * 2), 2),
+            "fadeOutScaleTime": 7,
+            "ignoreCollision": True,
+            "textureList": profile["splashTextures"],
+            "randomTexture": True,
+            "pos": contact,
+            "initialVelocity": [0.0, 0.9, -0.5],
+            "spreadRandomness": [0.55, 0.4, 0.35],
+            "movementVelocity": [0.0, -0.025, 0.0],
+            "activeAnimations": conditions,
+        }
+
+    rainy = visible("rain_strength", 0.1, 2.0)
+    particles.extend([
+        mark(profile["skidMarkTexture"], [*dry_contact, slipping()], 140, 0.45),
+        mark(profile["rainMarkTexture"], [*dry_contact, rainy], 20, 0.24),
+        splash([*moving, absent("blockmaterial_water"), rainy,
+                visible("speed", 12.0, 65535.0)]),
+        splash([visible("blockmaterial_water"), visible("speed", 5.0, 65535.0)]),
+    ])
     return particles
 
 
-def generate(path):
+def generate(path, profile):
     source = path.read_text(encoding="utf-8")
     definition = json.loads(source)
     if definition.get("generic", {}).get("type") != "ground_wheel":
@@ -92,30 +233,37 @@ def generate(path):
     ground = definition["ground"]
     if not ground["isWheel"] or ground["height"] <= 0 or ground["width"] <= 0:
         raise ValueError(f"{path}: expected positive road wheel dimensions")
-    particles = wheel_particles(ground["height"], ground["width"])
-    if definition["rendering"]["particles"] == particles:
-        return False
+    effects = {
+        "particles": wheel_particles(ground["height"], ground["width"], profile),
+        "sounds": wheel_sounds(profile),
+    }
 
-    # Replace only the existing particle array; preserve hand-formatted JSON
-    # everywhere else. Verify the splice changes no other data.
-    matches = list(re.finditer(r'(?m)^([ \t]*)"particles"\s*:\s*', source))
-    if len(matches) != 1:
-        raise ValueError(f"{path}: expected one rendering.particles array")
-    match = matches[0]
-    start = match.end()
-    _, length = json.JSONDecoder().raw_decode(source[start:])
-    indent = match.group(1)
-    replacement = json.dumps(particles, indent=2).replace("\n", "\n" + indent)
-    updated = source[:start] + replacement + source[start + length:]
-    definition["rendering"]["particles"] = particles
+    # Replace only the existing rendering arrays, preserving other formatting.
+    updated = source
+    for key, values in effects.items():
+        if definition["rendering"][key] == values:
+            continue
+        matches = list(re.finditer(rf'(?m)^([ \t]*)"{key}"\s*:\s*', updated))
+        if len(matches) != 1:
+            raise ValueError(f"{path}: expected one rendering.{key} array")
+        match = matches[0]
+        start = match.end()
+        _, length = json.JSONDecoder().raw_decode(updated[start:])
+        indent = match.group(1)
+        replacement = json.dumps(values, indent=2).replace("\n", "\n" + indent)
+        updated = updated[:start] + replacement + updated[start + length:]
+        definition["rendering"][key] = values
+    if updated == source:
+        return False
     if json.loads(updated) != definition:
-        raise ValueError(f"{path}: unexpected change outside rendering.particles")
+        raise ValueError(f"{path}: unexpected change outside generated rendering arrays")
     path.write_text(updated, encoding="utf-8")
     return True
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", type=Path, required=True, help="Pack wheel effect asset profile")
     parser.add_argument("paths", type=Path, nargs="+", help="Wheel JSON files or directories")
     args = parser.parse_args()
     files = set()
@@ -128,7 +276,8 @@ def main():
             parser.error(f"Path does not exist: {path}")
     if not files:
         parser.error("No JSON files selected")
-    changed = sum(generate(path) for path in sorted(files))
+    profile = json.loads(args.profile.read_text(encoding="utf-8"))
+    changed = sum(generate(path, profile) for path in sorted(files))
     print(f"Updated {changed} wheel definitions.")
 
 

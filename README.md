@@ -111,20 +111,25 @@ python utils/validate_json.py mccore/src/main/resources/assets --no-comments
 
 By default, the validator handles line and block comments outside JSON strings, preserving diagnostic line/column positions. It returns non-zero on invalid JSON. It checks JSON syntax, not the complete IV schema or cross-pack references.
 
-### Wheel particles (manual maintenance only)
+### Wheel effects (manual maintenance only)
 
 ```sh
-python utils/generate_wheel_effects.py "path/to/wheel.json" "path/to/wheels"
+python utils/generate_wheel_effects.py --profile wheel-effects.json "path/to/wheel.json" "path/to/wheels"
 ```
 
-Select files or directories explicitly. The generator updates only conventional
-`ground_wheel` parts with an existing `rendering.particles` array; it skips
-bicycle wheels and other part types. It owns that array, including the native
-puncture smoke, block-textured debris on loose surfaces and skid smoke. Particle
-positions and scales use the wheel dimensions. Sound definitions and all other
-JSON data are preserved. The generated definitions are committed with the pack;
-this tool is not run automatically during compilation. Running it again with
-unchanged inputs leaves files unchanged.
+Select files or directories and a pack asset profile explicitly. The generator
+owns the existing `rendering.particles` and `rendering.sounds` arrays on
+conventional `ground_wheel` parts; it skips bicycle wheels and other part types.
+It generates native puncture smoke, block-textured debris, skid smoke, surface
+rolling/skidding loops, distance-spaced marks and wet spray. Positions and
+particle sizes use the wheel dimensions. All other JSON data is preserved.
+
+The profile supplies `roadRollingSound`, `surfaceRollingSounds` (material to
+sound map), `surfaceSkidSounds` (material to sound map), `waterRollingSound`,
+`skidMarkTexture`, `rainMarkTexture` and `splashTextures`. References must
+exist in the installed packs; the tool never copies or downloads assets.
+Generated definitions are committed with the pack and not generated automatically
+at compile time. Running the tool again with the same profile leaves files unchanged.
 
 ### Damage animations (manual maintenance only)
 
